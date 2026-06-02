@@ -3,11 +3,9 @@ import requests
 import json
 import datetime
 
-# GitHubに登録した2つの秘密の鍵を読み込み
 LINE_ACCESS_TOKEN = os.environ.get("LINE_ACCESS_TOKEN")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 
-# 漆木さんの「ちょる子流ロジック」をGeminiに叩き込む最強のプロンプト
 PROMPT = """
 以下の【条件】と【ちょる子流ロジック】に基づいて、指定した12銘柄の最新の株価・チャートデータをリアルタイム検索し、プロのトレーダー向けにスクリーニング報告書を作成してください。
 
@@ -46,17 +44,31 @@ PROMPT = """
 """
 
 def ask_gemini(prompt):
-    # リアルタイム検索機能（Google Search Grounding）を強制有効化して最新データを拾う設定
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
     headers = {"Content-Type": "application/json"}
+    
+    # 投資用語での誤作動を防ぐため、安全フィルターを完全にOFFにする設定を追加
+    safety_settings = [
+        {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+        {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+        {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+        {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}
+    ]
+    
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "tools": [{"google_search_grounding": {}}]  # ★最新のWEB検索を強制オンにする魔法の1行
+        "tools": [{"google_search_grounding": {}}],
+        "safetySettings": safety_settings
     }
     try:
         response = requests.post(url, headers=headers, data=json.dumps(payload))
         res_json = response.json()
-        return res_json['candidates'][0]['content']['parts'][0]['text']
+        
+        # 応答の解析エラーを防ぐためのチェック
+        if 'candidates' in res_json and res_json['candidates']:
+            return res_json['candidates'][0]['content']['parts'][0]['text']
+        else:
+            return f"Geminiからの応答が空でした。応答内容: {json.dumps(res_json)}"
     except Exception as e:
         return f"Geminiの検索・解析に失敗しました: {str(e)}"
 
@@ -66,11 +78,9 @@ def send_line_broadcast(text_message):
     payload = {"messages": [{"type": "text", "text": text_message}]}
     requests.post(url, headers=headers, data=json.dumps(payload))
 
-# 現在の日時をプロンプトの先頭に付与して、Geminiに「今日」がいつかを正確に教える
 current_time_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 final_prompt = f"現在の日本時間: {current_time_str}\n" + PROMPT
 
-# Geminiに最新ネット情報を検索させて、その結果の文章をそのままLINEに送信！
 analysis_report = ask_gemini(final_prompt)
 send_line_broadcast(analysis_report)
-print("LINEへのスクリーニング報告の送信が完了しました。")
+print("LINEへの送信処理を行いました。")
