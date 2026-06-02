@@ -12,7 +12,7 @@ warnings.simplefilter(action='ignore', category=FutureWarning)
 # LINE通知用のトークン取得
 LINE_ACCESS_TOKEN = os.environ.get("LINE_ACCESS_TOKEN")
 
-# 監視対象銘柄（以前の構成を再現）
+# 監視対象銘柄
 monitor_stocks = {
     "6920.T": "レーザーテック", "8035.T": "東京エレクトロン", "6857.T": "アドバンテスト",
     "8306.T": "三菱UFJ", "8316.T": "三井住友", "9984.T": "ソフトバンクG",
@@ -24,7 +24,7 @@ monitor_stocks = {
 current_date = datetime.datetime.now()
 current_month = current_date.month
 
-# 6月用のアノマリー設定
+# アノマリー設定
 anomaly_calendar = {
     6: {"傾向": "5月高・6月売られがち（セル・イン・メイのズレ込み）", "警戒度": "MID"}
 }
@@ -37,11 +37,11 @@ def send_line_broadcast(text_message):
 
 def analyze_stock(ticker, name):
     try:
-        # Colabと同等のデータ取得（キャッシュ回避のため period=2y, threads=False）
-        df = yf.download(ticker, period="2y", progress=False, auto_adjust=True, threads=False)
-        if len(df) < 50: return None
+        # 【重要】キャッシュ対策：periodを明示し、threads=Falseでデータを強制更新させる
+        df = yf.download(ticker, period="1y", progress=False, auto_adjust=True, threads=False)
+        if len(df) < 25: return None
         
-        # テクニカル指標の計算
+        # 移動平均の計算
         df['SMA5'] = df['Close'].rolling(window=5).mean()
         df['SMA25'] = df['Close'].rolling(window=25).mean()
         trend = "上昇↑" if df['SMA5'].iloc[-1] > df['SMA25'].iloc[-1] else "下降↓"
@@ -57,22 +57,21 @@ def analyze_stock(ticker, name):
         win_rate = (len(past_trades[past_trades > 0]) / len(past_trades)) * 100 if len(past_trades) > 0 else 0
         recent_return = df['Return_Late'].iloc[-2] * 100
         
-        return f"・{ticker} {name} ({trend})\n後出勝率: {win_rate:.1f}% | 直近リターン: {recent_return:.2f}%"
+        return f"・{name} ({ticker}) ({trend})\n勝率:{win_rate:.1f}% | 直近:{recent_return:.2f}%"
     except Exception as e:
-        return None
+        return f"・{name}: データ取得失敗"
 
 # レポート作成
 month_info = anomaly_calendar.get(current_month, {"傾向": "通常相場", "警戒度": "LOW"})
-line_text = f"🗺️ 【相場の地図】{current_month}月アノマリー\n・傾向: {month_info['傾向']}\n・統計警戒度: [{month_info['警戒度']}]\n====================\n\n"
-line_text += "☀️ 【朝8:50時点】スクリーニング結果 🏆\n"
-line_text += "⚠️ 9:30まで静観がセオリー\n\n"
-line_text += "⏱️ 【9:30目安: 歪み出遅れ株候補】\n※今月の推奨セクター（電力、医薬品）優先\n--------------------\n"
+line_text = f"🗺️ 【相場の地図】{current_month}月アノマリー\n・傾向: {month_info['傾向']}\n・警戒度: [{month_info['警戒度']}]\n====================\n\n"
+line_text += "☀️ 【スクリーニング結果】\n"
+line_text += "⏱️ 【出遅れ株候補】\n--------------------\n"
 
 # 結果集計
 results = [analyze_stock(t, n) for t, n in monitor_stocks.items()]
 line_text += "\n".join([r for r in results if r])
 
-# 送信内容に現在時刻を埋め込む（データ更新確認用）
-line_text += f"\n\n(データ更新: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')})"
+# 実行時刻を末尾に追加（データ更新確認用）
+line_text += f"\n\n(更新: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')})"
 
 send_line_broadcast(line_text)
