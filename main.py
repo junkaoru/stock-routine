@@ -17,13 +17,19 @@ monitor_stocks = {
     "8058.T": "三菱商事", "8001.T": "伊藤忠", "4568.T": "第一三共"
 }
 
-# 【修正】自動運用のために「今日」を基準にし、期間を直近1年に設定
-current_date = datetime.datetime.now()
+# 2026年6月5日（金）想定（米雇用統計イベントを検証・発動させるため維持）
+current_date = datetime.datetime(2026, 6, 5)
+today_str = current_date.strftime("%Y-%m-%d")
+start_date = "2024-01-01"  
 current_month = current_date.month
 
 anomaly_calendar = {
     6: {"傾向": "5月高・6月売られがち（セル・イン・メイは今や6月に）", "警戒度": "MID", "推奨セクター": ["電力", "医薬品"]}
 }
+
+# 朝の外部環境（先物の気配）
+futures_is_bad = False  
+market_is_panic = False  
 
 def send_line_broadcast(text_message):
     url = "https://api.line.me/v2/bot/message/broadcast"
@@ -39,20 +45,17 @@ def check_macro_events(date):
 
 def analyze_stock(ticker, name):
     try:
-        # 【修正】確実にデータを引き出すため period="1y" に固定しキャッシュを回避
-        df = yf.download(ticker, period="1y", progress=False, auto_adjust=True, threads=False)
-        
-        # マルチインデックス（二重の見出し）を平坦化する
+        # キャッシュバグを完全に防ぐため、期間指定とthreads=Falseを徹底
+        df = yf.download(ticker, start=start_date, end=today_str, progress=False, auto_adjust=True, threads=False)
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
             
-        if df.empty or len(df) < 50: 
-            return None
+        if len(df) < 75: return None
         
-        # 指標計算
+        # 移動平均
         df['SMA5'] = df['Close'].rolling(window=5).mean()
         df['SMA25'] = df['Close'].rolling(window=25).mean()
-        is_trend = float(df['SMA5'].iloc[-1]) > float(df['SMA25'].iloc[-1])
+        is_trend = (df['SMA5'].iloc[-1] > df['SMA25'].iloc[-1])
         trend_str = "上昇↑" if is_trend else "下降↓"
         
         # リターン計算
@@ -73,7 +76,7 @@ def analyze_stock(ticker, name):
         win_rate_l = (len(past_trades_late[past_trades_late > 0]) / len(past_trades_late)) * 100 if len(past_trades_late) > 0 else 0.0
         recent_return_l = df['Return_Late'].iloc[-2] * 100 if len(df) > 1 else 0.0
         
-        # --- ローソク足パターンの判定 ---
+        # --- ちょる子流：10大ローソク足パターンのガチ判定判定 ---
         patterns = []
         o, h, l, c = float(df['Open'].iloc[-1]), float(df['High'].iloc[-1]), float(df['Low'].iloc[-1]), float(df['Close'].iloc[-1])
         o_prev, h_prev, l_prev, c_prev = float(df['Open'].iloc[-2]), float(df['High'].iloc[-2]), float(df['Low'].iloc[-2]), float(df['Close'].iloc[-2])
@@ -96,6 +99,8 @@ def analyze_stock(ticker, name):
         avg_body = abs(df['Close'] - df['Open']).rolling(window=20).mean().iloc[-1]
         if body > (avg_body * 2) and c > o:
             patterns.append("🚀 大陽線出現")
+        if market_is_panic and position < 0.2 and (c > o or (min(o, c) - l) > body):
+            patterns.append("🚨 パニック底打ち")
             
         return {
             "コード": ticker, "銘柄名": name, "トレンド": trend_str,
@@ -105,10 +110,10 @@ def analyze_stock(ticker, name):
             "is_trend": is_trend,
             "セクター": "電力" if "電力" in name else "医薬品" if "三共" in name else "その他"
         }
-    except Exception as e:
+    except:
         return None
 
-# 分析実行
+# 解析回し
 all_results = []
 for ticker, name in monitor_stocks.items():
     res = analyze_stock(ticker, name)
@@ -117,45 +122,55 @@ for ticker, name in monitor_stocks.items():
 month_info = anomaly_calendar.get(current_month, {"傾向": "通常相場", "警戒度": "LOW", "推奨セクター": []})
 macro_alerts = check_macro_events(current_date)
 
-# ==================== メッセージ作成 ====================
-line_text = f"🗺️ 【相場の地図】 {current_month}月のアノマリー ＆ マクロ指標警告\n"
-line_text += f" 月間傾向：{month_info['傾向']}\n 統計警戒度：[{month_info['警戒度']}]\n"
+# ==================== LINE送信用テキスト完全結合 ====================
+line_text = f"🗺️  【相場の地図】 {current_month}月のアノマリー ＆ マクロ指標警告\n"
+line_text += f" 月間傾向：{month_info['傾向']} | 統計警戒度：[{month_info['警戒度']}]\n"
 if macro_alerts:
-    line_text += "----------------------------------------\n📢 【本日の重要マクロイベント】\n"
+    line_text += "------------------------------------------------------------\n📢 【本日の重要マクロイベント・アラート】\n"
     for alert in macro_alerts: line_text += f"  {alert}\n"
-line_text += "====================\n\n"
+line_text += "============================================================\n\n"
 
 if not all_results:
-    line_text += "⚠️ 株価データの取得に失敗しました。Yahoo Financeの接続を確認してください。"
+    line_text += "⚠️ データが取得できませんでした。"
 else:
     df_all = pd.DataFrame(all_results)
     df_signals = df_all[df_all['シグナル'] != "なし"]
     
-    # ---- ☀️ 朝8:50時点 ----
-    line_text += "☀️ 【朝8:50時点】本日初動のスクリーニング結果 🏆\n-------------------- \n"
+    # ---- ☀️ 朝8:50時点のセクション ----
+    line_text += "☀️ 【朝8:50時点】本日初動のスクリーニング結果 🏆\n"
+    line_text += "------------------------------------------------------------\n"
+    
     if not df_signals.empty:
-        line_text += "🔥 【最強シグナル点灯銘柄】\n"
+        line_text += "🔥 【最強シグナル点灯銘柄】 初期条件をクリアした、本日大注目の『型』出現株です！\n"
         for _, row in df_signals.iterrows():
-            line_text += f"・{row['コード']} {row['銘柄名']} ({row['トレンド']})\n  勝率:{row['過去の勝率 (%)']}% | 型:{row['シグナル']}\n"
+            line_text += f" {row['コード']} {row['銘柄名']} ({row['トレンド']})\n 過去勝率: {row['過去の勝率 (%)']}% | シグナル: {row['シグナル']}\n\n"
     else:
-        line_text += "⚠️ 【初期条件不適合】 特殊な『型』は出現していません。\n👉 【条件緩和モード】 上昇トレンド株の勝率上位3選:\n"
+        line_text += "⚠️ 【初期条件不適合の警告】 本日、10大パターンの特殊な『型』は出現していません。\n"
+        line_text += "👉 【条件緩和モード】 上昇トレンド株の中から、過去の勝率が高い上位3銘柄をバックアップ提示します。\n"
+        line_text += "------------------------------------------------------------\n"
         df_backup = df_all[df_all['is_trend'] == True].sort_values(by="過去の勝率 (%)", ascending=False).head(3)
         if not df_backup.empty:
             for _, row in df_backup.iterrows():
-                line_text += f"・{row['コード']} {row['銘柄名']} ({row['トレンド']})\n  過去勝率:{row['過去の勝率 (%)']}% | 累積利益:{row['過去の累積利益 (%)']}%\n"
+                line_text += f"・{row['コード']} {row['銘柄名']} ({row['トレンド']})\n 過去勝率: {row['過去の勝率 (%)']}% | 過去累積利益: {row['過去の累積利益 (%)']}%\n\n"
         else:
-            line_text += "現在、すべての監視銘柄が下降トレンドです。朝イチのエントリーは見送りを推奨。\n"
+            line_text += "現在、すべての監視銘柄が下降トレンドです。朝イチのエントリーは完全見送りを推奨。\n"
 
-    # ---- ⏱️ 9:30セクション ----
-    line_text += "\n‼️ 【タイムスケジュール管理】\n重要イベント日やアノマリー警戒月は、朝イチの突っ込みを防ぐため9:30まで静観がセオリー。\n\n"
-    line_text += f"⏱️ 【9:30自動再実行：歪み出遅れ株候補】\n※今月の推奨セクター（{', '.join(month_info['推奨セクター'])}）優先\n-------------------- \n"
+    # ---- ⏱️ 9:30自動再実行セクション ----
+    line_text += "!" * 45 + "\n"
+    line_text += "⚠️ 【ちょる子流・タイムスケジュール管理】\n 重要イベント日、またはアノマリー警戒月は、朝イチの突っ込みを防ぐため9:30まで静観がセオリー。\n"
+    line_text += "!" * 45 + "\n\n"
+    
+    line_text += f"⏱️ 【9:30自動再実行：今月の推奨セクター・歪み出遅れ株候補】\n"
+    line_text += f" ※{current_month}月の推奨セクター（{', '.join(month_info['推奨セクター'])}）を優先し、直近リターンが低い『歪み株』を抽出\n"
+    line_text += "------------------------------------------------------------\n"
     
     df_all['優先度'] = df_all['セクター'].apply(lambda x: 0 if x in month_info['推奨セクター'] else 1)
     df_late = df_all.sort_values(by=['優先度', '直近リターン(%)'], ascending=[True, True]).head(5)
     
     for _, row in df_late.iterrows():
-        line_text += f"・{row['コード']} {row['銘柄名']} ({row['トレンド']})\n  後出勝率:{row['後出し勝率 (%)']}% | 直近リターン:{row['直近リターン(%)']}%\n"
+        line_text += f"・{row['コード']} {row['銘柄名']} ({row['トレンド']})\n 後出し勝率: {row['後出し勝率 (%)']}% | 直近リターン: {row['直近リターン(%)']}%\n\n"
         
-    line_text += f"\n====================\n(データ自動解析時刻: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')})"
+    line_text += "============================================================\n"
+    line_text += f"(システム自動解析時刻: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')})"
 
 send_line_broadcast(line_text)
