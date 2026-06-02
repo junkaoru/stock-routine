@@ -24,7 +24,7 @@ def fetch_stock_live(code):
         response = requests.get(url, headers=headers, timeout=15)
         data = response.json()
         
-        # 配信されている膨大な数字の山（JSONデータ）から、必要最小限の4本値だけをピンポイントで抽出
+        # 配信されている膨大な数字の山から、必要最小限の4本値だけをピンポイントで抽出
         result = data['chart']['result'][0]
         quote = result['indicators']['quote'][0]
         meta = result['meta']
