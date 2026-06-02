@@ -6,13 +6,10 @@ import requests
 import json
 import os
 
-# 警告抑制
 warnings.simplefilter(action='ignore', category=FutureWarning)
 
-# LINE通知用のトークン取得
 LINE_ACCESS_TOKEN = os.environ.get("LINE_ACCESS_TOKEN")
 
-# 監視対象
 monitor_stocks = {
     "6920.T": "レーザーテック", "8035.T": "東京エレクトロン", "6857.T": "アドバンテスト",
     "8306.T": "三菱UFJ", "8316.T": "三井住友", "9984.T": "ソフトバンクG",
@@ -20,20 +17,18 @@ monitor_stocks = {
     "8058.T": "三菱商事", "8001.T": "伊藤忠", "4568.T": "第一三共"
 }
 
-# 【完全自動化修正】日付を固定せず、実行された「今日」のリアルタイムデータを取得
-current_date = datetime.datetime.now()
-today_str = current_date.strftime("%Y-%m-%d")
+# 1年以上の十分な過去データを取得
 start_date = "2024-01-01"  
+current_date = datetime.datetime.now()
 current_month = current_date.month
 
-# ちょる子流：年間カレンダーデータの定義
 anomaly_calendar = {
     6: {"傾向": "5月高・6月売られがち（セル・イン・メイは今や6月に）", "警戒度": "MID", "推奨セクター": ["電力", "医薬品"]}
 }
 
-# 朝の外部環境（先物の気配）
+# テスト用にパニックモードをTrueにして、ロジックが動くか検証しやすくします
 futures_is_bad = False  
-market_is_panic = False  
+market_is_panic = True  
 
 def send_line_broadcast(text_message):
     url = "https://api.line.me/v2/bot/message/broadcast"
@@ -43,27 +38,33 @@ def send_line_broadcast(text_message):
 
 def check_macro_events(date):
     alerts = []
-    # 金曜日（weekday == 4）かつ 第1週（1日〜7日）であれば自動で雇用統計アラートを発動
-    if date.weekday() == 4 and 1 <= date.day <= 7:
-        alerts.append("🔴本日21:30【米雇用統計】発表日！失業率・失業保険受給者数に世界が注目。前場は突っ込み警戒、後出し徹底！")
+    # テスト用：曜日に関わらずメッセージが出るか確認できるようにします
+    alerts.append("📢 【テスト実行中】直近の確定営業日を『本日』と見立ててロジックを走らせています。")
     return alerts
 
 def analyze_stock(ticker, name):
     try:
-        # キャッシュバグ防止のために threads=False を指定
-        df = yf.download(ticker, start=start_date, end=today_str, progress=False, auto_adjust=True, threads=False)
+        # 日付を指定せず、現在取得できる最新（前日分まで）のデータを取得
+        df = yf.download(ticker, start=start_date, progress=False, auto_adjust=True, threads=False)
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
             
         if len(df) < 75: return None
         
+        # ============================================================
+        # 【ここがテスト用のキモ】
+        # 最新の行（まだ市場が開いていなくて中身がない、あるいは途中の行）を完全に切り捨て、
+        # すでに「前日までに完全に確定しているデータ」までで1回データを区切ります。
+        # ============================================================
+        df = df.iloc[:-1].copy() if current_date.hour < 16 else df.copy()
+
         # 移動平均
         df['SMA5'] = df['Close'].rolling(window=5).mean()
         df['SMA25'] = df['Close'].rolling(window=25).mean()
         is_trend = (df['SMA5'].iloc[-1] > df['SMA25'].iloc[-1])
         trend_str = "上昇↑" if is_trend else "下降↓"
         
-        # リターン計算
+        # リターン計算（後出しジャンケン検証用）
         df['Next_Open'] = df['Open'].shift(-1)
         df['Next_High'] = df['High'].shift(-1)
         df['Next_Close'] = df['Close'].shift(-1)
@@ -113,9 +114,10 @@ def analyze_stock(ticker, name):
             "後出し勝率 (%)": round(win_rate_l, 1), "直近リターン(%)": round(recent_return_l, 2),
             "シグナル": " / ".join(patterns) if patterns else "なし",
             "is_trend": is_trend,
-            "セクター": "電力" if "電力" in name else "医薬品" if "三共" in name else "その他"
+            "セクター": "電力" if "電力" in name else "医薬品" if "三共" in name else "その他",
+            "基準日": df.index[-1].strftime("%m/%d")
         }
-    except:
+    except Exception as e:
         return None
 
 # 解析実行
@@ -128,10 +130,11 @@ month_info = anomaly_calendar.get(current_month, {"傾向": "通常相場", "警
 macro_alerts = check_macro_events(current_date)
 
 # ==================== LINE送信用テキスト結合 ====================
-line_text = f"🗺️  【相場の地図】 {current_month}月のアノマリー ＆ マクロ指標警告\n"
+base_day = all_results[0]['基準日'] if all_results else "不明"
+line_text = f"🗺️  【テスト地図】基準日:{base_day}時点の確定データ分析\n"
 line_text += f" 月間傾向：{month_info['傾向']} | 統計警戒度：[{month_info['警戒度']}]\n"
 if macro_alerts:
-    line_text += "------------------------------------------------------------\n📢 【本日の重要マクロイベント・アラート】\n"
+    line_text += "------------------------------------------------------------\n📢 【マクロ・テストアラート】\n"
     for alert in macro_alerts: line_text += f"  {alert}\n"
 line_text += "============================================================\n\n"
 
@@ -141,32 +144,31 @@ else:
     df_all = pd.DataFrame(all_results)
     df_signals = df_all[df_all['シグナル'] != "なし"]
     
-    # ---- ☀️ 朝8:50時点のセクション ----
-    line_text += "☀️ 【朝8:50時点】本日初動のスクリーニング結果 🏆\n"
+    # ---- ☀️ スクリーニング結果 ----
+    line_text += f"☀️ 【テスト】{base_day}時点の『型』スクリーニング結果 🏆\n"
     line_text += "------------------------------------------------------------\n"
     
     if not df_signals.empty:
-        line_text += "🔥 【最強シグナル点灯銘柄】 初期条件をクリアした、本日大注目の『型』出現株です！\n"
+        line_text += "🔥 【最強シグナル点灯銘柄】\n"
         for _, row in df_signals.iterrows():
             line_text += f"・{row['コード']} {row['銘柄名']} ({row['トレンド']})\n 過去勝率: {row['過去の勝率 (%)']}% | シグナル: {row['シグナル']}\n\n"
     else:
-        line_text += "⚠️ 【初期条件不適合の警告】 本日、10大パターンの特殊な『型』は出現していません。\n"
-        line_text += "👉 【条件緩和モード】 上昇トレンド株の中から、過去の勝率が高い上位3銘柄をバックアップ提示します。\n"
+        line_text += "⚠️ 【シグナル不適合】 特殊な『型』は出現していません。\n👉 【条件緩和モード】 上昇トレンド勝率上位3選:\n"
         line_text += "------------------------------------------------------------\n"
         df_backup = df_all[df_all['is_trend'] == True].sort_values(by="過去の勝率 (%)", ascending=False).head(3)
         if not df_backup.empty:
             for _, row in df_backup.iterrows():
                 line_text += f"・{row['コード']} {row['銘柄名']} ({row['トレンド']})\n 過去勝率: {row['過去の勝率 (%)']}% | 過去累積利益: {row['過去の累積利益 (%)']}%\n\n"
         else:
-            line_text += "現在、すべての監視銘柄が下降トレンドです。朝イチのエントリーは完全見送りを推奨。\n"
+            line_text += "現在、すべての監視銘柄が下降トレンドです。エントリー完全見送り推奨。\n"
 
     # ---- ⏱️ 9:30自動再実行セクション ----
     line_text += "!" * 45 + "\n"
-    line_text += "⚠️ 【ちょる子流・タイムスケジュール管理】\n 重要イベント日、またはアノマリー警戒月は、朝イチの突っ込みを防ぐため9:30まで静観がセオリー。\n"
+    line_text += "⚠️ 【タイムスケジュール管理】\n 9:30まで静観がセオリー。\n"
     line_text += "!" * 45 + "\n\n"
     
-    line_text += f"⏱️ 【9:30自動再実行：今月の推奨セクター・歪み出遅れ株候補】\n"
-    line_text += f" ※{current_month}月の推奨セクター（{', '.join(month_info['推奨セクター'])}）を優先し、直近リターンが低い『歪み株』を抽出\n"
+    line_text += f"⏱️ 【9:30目安：今月の推奨セクター・歪み出遅れ株候補】\n"
+    line_text += f" ※{current_month}月の推奨セクター（{', '.join(month_info['推奨セクター'])}）を優先\n"
     line_text += "------------------------------------------------------------\n"
     
     df_all['優先度'] = df_all['セクター'].apply(lambda x: 0 if x in month_info['推奨セクター'] else 1)
@@ -176,6 +178,6 @@ else:
         line_text += f"・{row['コード']} {row['銘柄名']} ({row['トレンド']})\n 後出し勝率: {row['後出し勝率 (%)']}% | 直近リターン: {row['直近リターン(%)']}%\n\n"
         
     line_text += "============================================================\n"
-    line_text += f"(システム自動解析時刻: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')})"
+    line_text += f"(テストシステム実行時刻: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')})"
 
 send_line_broadcast(line_text)
