@@ -1,15 +1,17 @@
 import os
 import requests
 import json
+import datetime
 
-# GitHubの「Settings」→「Secrets and variables」に登録する2つの合言葉
+# GitHubに登録した2つの秘密の鍵を読み込み
 LINE_ACCESS_TOKEN = os.environ.get("LINE_ACCESS_TOKEN")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY") # ★新しく追加します
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 
-# 漆木さんと磨き上げた「ちょる子流最強プロンプト」をそのまま変数に入れます
+# 漆木さんの「ちょる子流ロジック」をGeminiに叩き込む最強のプロンプト
 PROMPT = """
 以下の【条件】と【ちょる子流ロジック】に基づいて、指定した12銘柄の最新の株価・チャートデータをリアルタイム検索し、プロのトレーダー向けにスクリーニング報告書を作成してください。
-※必ず「株探（kabutan.jp）」や「Yahoo!ファイナンス」の本日最新の確定データを検索・参照し、怪しい個人ブログなどの情報は排除してください。
+
+※必ず「株探（kabutan.jp）」や「Yahoo!ファイナンス」の本日最新の確定データをリアルタイム検索・参照し、ネット上の古い情報や怪しい個人ブログなどのノイズは完全に排除してください。
 ※各銘柄の解説には、判明した「現在の株価」や「前日比○%」などの具体的な数値を必ず肉付けして出力してください。
 
 【監視対象銘柄】
@@ -28,7 +30,8 @@ PROMPT = """
 【出力フォーマット】
 🗺️ 【相場の地図】 6月アノマリー ＆ マクロ指標警告
 月間傾向：5月高・6月売られがち（セル・イン・メイは今や6月に） | 統計警戒度：[MID]
-※本日が「第1金曜日」の場合は【米雇用統計】のアラートも記載すること。
+※本日が「第1金曜日」の場合は、以下の警告文を必ず割り込ませて記載すること。
+『🔴本日21:30【米雇用統計】発表日！失業率・失業保険受給者数に世界が注目。前場は突っ込み警戒、後出し徹底！』
 ====================
 
 ☀️ 【朝8:50時点】本日初動のスクリーニング結果 🏆
@@ -43,19 +46,19 @@ PROMPT = """
 """
 
 def ask_gemini(prompt):
-    # Gemini 2.5 Flash（最新・高速の検索モデル）を呼び出すURL
+    # リアルタイム検索機能（Google Search Grounding）を強制有効化して最新データを拾う設定
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
     headers = {"Content-Type": "application/json"}
     payload = {
-        "contents": [{"parts": [{"text": prompt}]}]
+        "contents": [{"parts": [{"text": prompt}]}],
+        "tools": [{"google_search_grounding": {}}]  # ★最新のWEB検索を強制オンにする魔法の1行
     }
     try:
         response = requests.post(url, headers=headers, data=json.dumps(payload))
         res_json = response.json()
-        # Geminiが考えて返してきたテキスト部分を抽出
         return res_json['candidates'][0]['content']['parts'][0]['text']
     except Exception as e:
-        return f"Geminiの呼び出しに失敗しました: {str(e)}"
+        return f"Geminiの検索・解析に失敗しました: {str(e)}"
 
 def send_line_broadcast(text_message):
     url = "https://api.line.me/v2/bot/message/broadcast"
@@ -63,7 +66,11 @@ def send_line_broadcast(text_message):
     payload = {"messages": [{"type": "text", "text": text_message}]}
     requests.post(url, headers=headers, data=json.dumps(payload))
 
-# メイン処理：Geminiに考えさせて、その結果をそのままLINEに送る！
-gemini_result = ask_gemini(PROMPT)
-send_line_broadcast(gemini_result)
-print("LINEへの送信が完了しました。")
+# 現在の日時をプロンプトの先頭に付与して、Geminiに「今日」がいつかを正確に教える
+current_time_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+final_prompt = f"現在の日本時間: {current_time_str}\n" + PROMPT
+
+# Geminiに最新ネット情報を検索させて、その結果の文章をそのままLINEに送信！
+analysis_report = ask_gemini(final_prompt)
+send_line_broadcast(analysis_report)
+print("LINEへのスクリーニング報告の送信が完了しました。")
